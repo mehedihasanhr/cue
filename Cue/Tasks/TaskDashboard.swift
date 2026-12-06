@@ -169,6 +169,12 @@ final class TaskDashboardModel {
         selectionAnchor = ids.last
     }
 
+    /// A long press on a row or card: it is picked (or let go), with a tap from the trackpad.
+    func pickByPress(_ id: UUID) {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        toggleSelected(id)
+    }
+
     func selectAll() {
         selectedIDs = Set(visibleOrder)
         selectionAnchor = visibleOrder.first
@@ -1432,7 +1438,6 @@ private struct TableGroup: View {
     let showsAssignee: Bool
     let tasks: [TaskItem]
     @Environment(TaskDashboardModel.self) private var model
-    @State private var headingHovered = false
 
     var body: some View {
         let folded = model.collapsed.contains(status)
@@ -1508,11 +1513,12 @@ private struct TableGroup: View {
                 model.toggleSelected(all: ids)
             }
             .frame(width: TableColumns.gutter, alignment: .leading)
-            .opacity(headingHovered || model.isPicking ? 1 : 0)
+            .opacity(model.isPicking ? 1 : 0)
+            .allowsHitTesting(model.isPicking)
+            .animation(.easeOut(duration: 0.15), value: model.isPicking)
             .disabled(ids.isEmpty)
             headings
         }
-        .onHover { headingHovered = $0 }
     }
 
     private var headings: some View {
@@ -1622,12 +1628,15 @@ private struct TableRow: View {
     var body: some View {
         let picked = model.isSelected(task.id)
         HStack(spacing: 0) {
-            // Every row's box shows while any is picked, so more can be added at a click.
+            // The boxes show only once something is picked (a long press on a row, or
+            // Select in its menu); then every row's does, so more can be added at a click.
             SelectBox(on: picked, help: picked ? "Unselect" : "Select (⌘-click a row, ⇧-click for a run)") {
                 model.toggleSelected(task.id)
             }
             .frame(width: TableColumns.check)
-            .opacity(hovering || model.isPicking ? 1 : 0)
+            .opacity(model.isPicking ? 1 : 0)
+            .allowsHitTesting(model.isPicking)
+            .animation(.easeOut(duration: 0.15), value: model.isPicking)
             DragDots()
                 .frame(width: TableColumns.gutter - TableColumns.check, height: 24)
                 .contentShape(Rectangle())
@@ -1679,6 +1688,8 @@ private struct TableRow: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { model.click(task.id) }
+        // A long press picks the row, and starts picking.
+        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 4) { model.pickByPress(task.id) }
         .taskDragging(task, store: store, height: height)
         .background {
             GeometryReader { proxy in
@@ -1806,6 +1817,9 @@ enum TaskActionMenu {
     static func show(for task: TaskItem, store: TaskStore, model: TaskDashboardModel) {
         guard let event = NSApp.currentEvent, let view = event.window?.contentView else { return }
         let menu = NSMenu()
+        let picked = model.isSelected(task.id)
+        menu.addItem(ActionItem(picked ? "Unselect" : "Select", symbol: picked ? "checkmark.square" : "square") { model.toggleSelected(task.id) })
+        menu.addItem(.separator())
         menu.addItem(ActionItem("Open in Side Peek", symbol: "sidebar.right") { model.openTaskID = task.id })
         menu.addItem(ActionItem("Open as Page", symbol: "arrow.up.left.and.arrow.down.right") {
             model.openTaskID = task.id
@@ -1872,6 +1886,8 @@ private struct TaskRowMenu: View {
     @Environment(TaskDashboardModel.self) private var model
 
     var body: some View {
+        Button(model.isSelected(task.id) ? "Unselect" : "Select") { model.toggleSelected(task.id) }
+        Divider()
         Button("Open in Side Peek") { model.openTaskID = task.id }
         Button("Open as Page") {
             model.openTaskID = task.id
@@ -2233,7 +2249,7 @@ private struct BoardCard: View {
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(picked || open ? NotionStyle.accent.opacity(picked ? 1 : 0.8) : NotionStyle.divider, lineWidth: picked || open ? 1.5 : 1))
             .overlay(alignment: .topTrailing) {
-                if picked || (hovering && model.isPicking) {
+                if model.isPicking {
                     SelectBox(on: picked, help: picked ? "Unselect" : "Select") { model.toggleSelected(task.id) }
                         .padding(.top, 2)
                         .padding(.trailing, 6)
@@ -2246,6 +2262,7 @@ private struct BoardCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .onHover { hovering = $0 }
             .onTapGesture { model.click(task.id) }
+            .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 4) { model.pickByPress(task.id) }
             .taskDragging(task, store: store, height: 80, inset: 0, look: .card)
         .contextMenu { TaskRowMenu(store: store, task: task) }
         .accessibilityElement(children: .combine)
