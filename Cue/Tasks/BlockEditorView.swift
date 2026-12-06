@@ -31,6 +31,9 @@ struct BlockEditorView: View {
                 .onTapGesture { model.focusEnd() }
         }
         .padding(.leading, -Self.gutter)
+        // A click anywhere in the editor lets go of blocks picked across lines (a click
+        // in a line does too, as it starts its own selection).
+        .simultaneousGesture(TapGesture().onEnded { model.clearBlockSelection() })
         .onAppear {
             model.services = services
             model.load(markdown)
@@ -57,7 +60,7 @@ private struct BlockRow: View {
     @State private var height: CGFloat = 30
 
     private var showsHandles: Bool {
-        model.draggingID == nil && (model.hoveredID == block.id || model.menuID == block.id)
+        !model.isDragging && (model.hoveredID == block.id || model.menuID == block.id)
     }
 
     var body: some View {
@@ -69,21 +72,37 @@ private struct BlockRow: View {
                 .animation(.easeOut(duration: 0.12), value: showsHandles)
             BlockContent(block: block, model: model)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Picked with others across lines: tinted, as selected text is. Not
+                // animated: it follows the pointer, and ⌘A should land at once.
+                .background {
+                    if model.selectedBlocks.contains(block.id) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(NotionStyle.accent.opacity(0.14))
+                            .padding(.horizontal, -4)
+                            .allowsHitTesting(false)
+                    }
+                }
         }
         .background {
             GeometryReader { proxy in
                 Color.clear
-                    .onAppear { height = proxy.size.height }
+                    .onAppear {
+                        height = proxy.size.height
+                        model.rowFrames[block.id] = proxy.frame(in: .global)
+                    }
                     .onChange(of: proxy.size.height) { _, value in height = value }
+                    .onChange(of: proxy.frame(in: .global)) { _, frame in model.rowFrames[block.id] = frame }
             }
         }
+        .onDisappear { model.rowFrames[block.id] = nil }
         .contentShape(Rectangle())
         .onHover { hovering in
             if hovering { model.hoveredID = block.id } else if model.hoveredID == block.id { model.hoveredID = nil }
         }
         .onDrop(of: [.plainText], delegate: BlockDropDelegate(target: block.id, height: height, model: model))
         .overlay(alignment: model.dropTarget?.below == true ? .bottom : .top) {
-            if model.dropTarget?.id == block.id {
+            // A drop beside an image shows its own bar, in the row.
+            if model.dropTarget?.id == block.id, model.dropTarget?.slot == nil {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(NotionStyle.accent.opacity(0.6))
                     .frame(height: 3)
@@ -160,6 +179,7 @@ private struct BlockHandles: View {
         case .code(let language, _): language.isEmpty ? "Code" : language.capitalized
         case .divider: "Divider"
         case .image: "Image"
+        case .images(let images): "\(images.count) images"
         case .file(let name, _): name
         case .table: "Table"
         }
@@ -187,11 +207,11 @@ private struct BlockDropDelegate: DropDelegate {
     let model: BlockEditorModel
 
     func validateDrop(info: DropInfo) -> Bool {
-        model.draggingID != nil && info.hasItemsConforming(to: [.plainText])
+        model.isDragging && info.hasItemsConforming(to: [.plainText])
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard model.draggingID != nil else { return nil }
+        guard model.isDragging else { return nil }
         let target = BlockEditorModel.DropTarget(id: target, below: info.location.y > height / 2)
         if model.dropTarget != target { model.dropTarget = target }
         return DropProposal(operation: .move)
@@ -202,13 +222,7 @@ private struct BlockDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer {
-            model.dropTarget = nil
-            model.draggingID = nil
-        }
-        guard let dragging = model.draggingID, let landing = model.dropTarget else { return false }
-        withAnimation(.easeOut(duration: 0.18)) { model.move(dragging, to: landing) }
-        return true
+        withAnimation(.easeOut(duration: 0.18)) { model.performDrop() }
     }
 }
 
@@ -232,6 +246,9 @@ private struct BlockContent: View {
                 .contentShape(Rectangle().inset(by: -8))
         case .image(let alt, let source):
             ImageBlockView(id: block.id, alt: alt, source: source, model: model)
+                .padding(.vertical, 6)
+        case .images(let images):
+            ImageRowView(id: block.id, images: images, model: model)
                 .padding(.vertical, 6)
         case .file(let name, let source):
             FileBlockView(name: name, source: source, services: model.services)
@@ -268,6 +285,7 @@ struct ImageBlockView: View {
     @State private var hovering = false
     /// The width while the handle is being dragged, before it is written down.
     @State private var dragging: CGFloat?
+    @State private var size: CGSize = .zero
 
     /// Narrower than this and there is nothing to see.
     private static let smallest: CGFloat = 80
@@ -302,6 +320,9 @@ struct ImageBlockView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(width: width, alignment: .leading)
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                // Dragged by itself onto another image's side, the two make a row.
+                .opacity(model.draggingImage == .init(block: id, index: 0) ? 0.35 : 1)
+                .imageDragging(block: id, index: 0, picture: image, model: model)
                 .overlay { frame }
                 .overlay(alignment: .topTrailing) {
                     if showing, dragging == nil {
@@ -317,9 +338,17 @@ struct ImageBlockView: View {
                 .overlay(alignment: .leading) { handle(natural: natural, width: width, trailing: false) }
                 .overlay(alignment: .trailing) { handle(natural: natural, width: width, trailing: true) }
                 .overlay(alignment: .bottom) { widthBadge(width) }
+                .imageDropSlots(block: id, index: 0, count: 1, size: size, gap: ImageRowView.spacing, model: model)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { size = proxy.size }
+                            .onChange(of: proxy.size) { _, value in size = value }
+                    }
+                }
                 .onHover { hovering = $0 }
                 .onTapGesture { services.openImage(url) }
-                .help("Click to view full size; drag either bar to resize")
+                .help("Click to view full size; drag either bar to resize; drag the image onto another's side to put them in a row")
                 .accessibilityLabel(text.isEmpty ? "Image" : text)
                 .accessibilityValue("\(Int(width)) points wide")
                 .accessibilityAddTraits(.isButton)
@@ -586,6 +615,9 @@ private struct BlockActionsMenu: View {
                     }
                 }
                 Divider().padding(.vertical, 4)
+            }
+            if case .images = block.kind {
+                item("Split into Separate Images", symbol: "rectangle.split.1x2") { model.splitImages(block.id) }
             }
             item("Duplicate", symbol: "plus.square.on.square") { model.duplicate(block.id) }
             item("Move up", symbol: "arrow.up") { model.move(block.id, by: -1) }

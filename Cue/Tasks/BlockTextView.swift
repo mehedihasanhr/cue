@@ -73,6 +73,79 @@ final class BlockTextView: RichTextView {
         if widthChanged { invalidateIntrinsicContentSize() }
     }
 
+    // MARK: Selecting across blocks
+
+    /// ⌘A: the line's own text first; again (or on an empty line), every block.
+    override func selectAll(_ sender: Any?) {
+        let length = (string as NSString).length
+        if length == 0 || selectedRange() == NSRange(location: 0, length: length) || model?.hasBlockSelection == true {
+            model?.selectAllBlocks()
+            // The blocks' tint shows what is picked; the line's own highlight would only add to it.
+            setSelectedRange(NSRange(location: length, length: 0))
+            return
+        }
+        super.selectAll(sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        if let model, model.hasBlockSelection { model.copySelection(); return }
+        super.copy(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        if let model, model.hasBlockSelection {
+            model.copySelection()
+            model.deleteSelection()
+            return
+        }
+        super.cut(sender)
+    }
+
+    /// While blocks are picked, ⌫ deletes them and ⎋ lets go; anything else lets go
+    /// and goes on as usual in this line.
+    override func keyDown(with event: NSEvent) {
+        if let model, model.hasBlockSelection {
+            switch event.keyCode {
+            case 51, 117: // delete, forward delete
+                model.deleteSelection()
+                return
+            case 53: // escape
+                model.clearBlockSelection()
+                return
+            default:
+                model.clearBlockSelection()
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    /// A drag that starts in this line and leaves it picks whole blocks, from this one
+    /// to the one under the pointer — the only way to take in more than one line, each
+    /// being a text of its own. Back inside the line, it is a text selection again.
+    override func mouseDown(with event: NSEvent) {
+        model?.clearBlockSelection()
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] dragged in
+            self?.dragged(to: dragged)
+            return dragged
+        }
+        super.mouseDown(with: event)
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        // Let go with blocks picked: the line's own highlight goes, the keys stay here.
+        if model?.hasBlockSelection == true { setSelectedRange(NSRange(location: selectedRange().location, length: 0)) }
+    }
+
+    private func dragged(to event: NSEvent) {
+        guard let model, let window, event.window === window, let content = window.contentView else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.insetBy(dx: -4, dy: 0).contains(local) {
+            model.clearBlockSelection()
+            return
+        }
+        let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
+        guard let over = model.block(atWindowPoint: point), over != blockID || local.y < 0 || local.y > bounds.height else { return }
+        model.selectBlocks(from: blockID, to: over)
+    }
+
     // MARK: Keys
 
     override func insertNewline(_ sender: Any?) {
@@ -99,7 +172,13 @@ final class BlockTextView: RichTextView {
     override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }
 
+    override func deleteForward(_ sender: Any?) {
+        if let model, model.hasBlockSelection { model.deleteSelection(); return }
+        super.deleteForward(sender)
+    }
+
     override func deleteBackward(_ sender: Any?) {
+        if let model, model.hasBlockSelection { model.deleteSelection(); return }
         let selection = selectedRange()
         if selection.length == 0, selection.location == 0, !slashOpen {
             if (textStorage?.length ?? 0) == 0, EditorStyle.block(of: typingAttributes) != .paragraph {
@@ -134,6 +213,7 @@ final class BlockTextView: RichTextView {
 
     override func cancelOperation(_ sender: Any?) {
         if slashOpen { model?.slashKey(.cancel); return }
+        if let model, model.hasBlockSelection { model.clearBlockSelection(); return }
         // ⎋ leaves the text, as Notion's does, and the window's ⎋ then closes the task.
         window?.makeFirstResponder(nil)
     }

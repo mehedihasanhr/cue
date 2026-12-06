@@ -18,6 +18,9 @@ nonisolated struct DocBlock: Identifiable, Equatable {
         case code(language: String, code: String)
         case divider
         case image(alt: String, source: String)
+        /// Two or more images side by side: one Markdown line of images, which
+        /// Obsidian shows in a row too.
+        case images([DocImage])
         /// A line that is only a link to an attached file.
         case file(name: String, source: String)
         case table(DocTable)
@@ -40,6 +43,32 @@ nonisolated struct DocBlock: Identifiable, Equatable {
         if case .text(let line) = kind { return line }
         return nil
     }
+
+    /// The images it holds: one for an image, the row for a row of them, none otherwise.
+    var images: [DocImage]? {
+        switch kind {
+        case .image(let alt, let source): [DocImage(alt: alt, source: source)]
+        case .images(let images): images
+        default: nil
+        }
+    }
+
+    /// The block a set of images makes: nothing for none, an image for one, a row for more.
+    static func kind(for images: [DocImage]) -> Kind? {
+        switch images.count {
+        case 0: nil
+        case 1: .image(alt: images[0].alt, source: images[0].source)
+        default: .images(images)
+        }
+    }
+}
+
+/// One image of a row: its alt text (with any width, `alt|420`) and where it is.
+nonisolated struct DocImage: Equatable, Hashable {
+    var alt: String
+    var source: String
+
+    var markdown: String { "![\(alt)](\(source))" }
 }
 
 /// A pipe table: rows of cells (each inline Markdown), the first row the header
@@ -342,6 +371,14 @@ nonisolated enum BlockMarkdown {
                 blocks.append(DocBlock(.image(alt: String(match.1), source: String(match.2))))
                 continue
             }
+            // Images one after another on a line, nothing else: a row of them.
+            if line.wholeMatch(of: #/(?:\s*!\[[^\]]*\]\([^)\s]+\))+\s*/#) != nil {
+                let images = line.matches(of: #/!\[([^\]]*)\]\(([^)\s]+)\)/#).map { DocImage(alt: String($0.1), source: String($0.2)) }
+                if let kind = DocBlock.kind(for: images) {
+                    blocks.append(DocBlock(kind))
+                    continue
+                }
+            }
             if let match = line.wholeMatch(of: #/\[([^\]]+)\]\((cue-file://[^)\s]+)\)/#) {
                 blocks.append(DocBlock(.file(name: String(match.1), source: String(match.2))))
                 continue
@@ -397,6 +434,8 @@ nonisolated enum BlockMarkdown {
             return "---"
         case .image(let alt, let source):
             return "![\(alt)](\(source))"
+        case .images(let images):
+            return images.map(\.markdown).joined(separator: " ")
         case .file(let name, let source):
             return "[\(name)](\(source))"
         case .table(let table):
@@ -595,7 +634,7 @@ nonisolated enum BlockChoice: String, CaseIterable, Identifiable {
         case .code(let language, _): return language.lowercased() == "mermaid" ? .mermaid : .code
         case .divider: return .divider
         case .table: return .table
-        case .image: return .image
+        case .image, .images: return .image
         case .file: return nil
         }
     }

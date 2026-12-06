@@ -22,6 +22,13 @@ import WebKit
 ///     cue://debug/image-frame[?off=1]       holds every image's resize frame open
 ///     cue://debug/sort?column=priority      a table heading clicked (again: the other way, then off)
 ///     cue://debug/sidebar?folded=a,b        sidebar folders and sections folded (ids, section.projects)
+///     cue://debug/image-drop?from=2.1&to=4&slot=0   the 2nd image of block 2 dragged beside block 4's
+///                                            images at slot 0 (from=2 drags the whole block; no slot:
+///                                            above block `to`, below=1 under it) → blocks.txt
+///     cue://debug/test-image?file=a.png     a picture in Cue Debug kept as a task image → its
+///                                            Markdown in test-image.txt; remove=cue://x.png deletes one
+///     cue://debug/blocks?select=all          blocks picked across lines (select=1-3, or none);
+///                                            copy=1 copies them, delete=1 deletes them → blocks.txt
 ///     cue://debug/select?project=Name&index=0,2  the task page on a project (or list=archived,
 ///                                            layout=board), the tasks shown at
 ///                                            those places picked (as ⌘-click), shift=4 a run to there
@@ -141,6 +148,8 @@ enum DebugCommands {
             case "backspace": #selector(NSResponder.deleteBackward(_:))
             case "esc": #selector(NSResponder.cancelOperation(_:))
             case "tab": #selector(NSResponder.insertTab(_:))
+            case "selectall": #selector(NSResponder.selectAll(_:))
+            case "copy": #selector(NSText.copy(_:))
             default: nil
             }
             if let selector { view.doCommand(by: selector) }
@@ -358,6 +367,48 @@ enum DebugCommands {
                 }
                 write(report: titles.joined(separator: "\n"), to: "select.txt")
             }
+        case "/delete-project":
+            // An empty project a test made, by its exact name.
+            if let project = tasks.projects.first(where: { $0.name == query["name"] }), tasks.tasks(in: project.id).isEmpty {
+                tasks.deleteProject(project)
+            }
+        case "/test-image":
+            let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Cue Debug", isDirectory: true)
+            if let source = query["remove"], let file = tasks.imageURL(for: source) {
+                try? FileManager.default.removeItem(at: file)
+                write(report: "removed \(source)", to: "test-image.txt")
+            } else if let name = query["file"], let data = try? Data(contentsOf: folder.appendingPathComponent(name)) {
+                write(report: tasks.saveImage(data) ?? "not saved", to: "test-image.txt")
+            }
+        case "/image-drop", "/blocks":
+            guard let model else { return }
+            func id(_ text: String?) -> UUID? {
+                text.flatMap { Int($0.split(separator: ".")[0]) }.flatMap { model.blocks.indices.contains($0) ? model.blocks[$0].id : nil }
+            }
+            if url.path == "/image-drop", let from = query["from"], let source = id(from), let target = id(query["to"]) {
+                let parts = from.split(separator: ".")
+                if parts.count == 2, let index = Int(parts[1]) {
+                    model.draggingImage = .init(block: source, index: index)
+                } else {
+                    model.draggingID = source
+                }
+                model.dropTarget = .init(id: target, below: query["below"] == "1", slot: query["slot"].flatMap(Int.init))
+                model.performDrop()
+            }
+            switch query["select"] {
+            case "all": model.selectAllBlocks()
+            case "none": model.clearBlockSelection()
+            case let range?:
+                let ends = range.split(separator: "-").compactMap { Int($0) }.filter(model.blocks.indices.contains)
+                if ends.count == 2 { model.selectBlocks(from: model.blocks[ends[0]].id, to: model.blocks[ends[1]].id) }
+            default: break
+            }
+            if query["copy"] == "1" { model.copySelection() }
+            if query["delete"] == "1" { model.deleteSelection() }
+            let lines = model.blocks.enumerated().map { index, block in
+                (model.selectedBlocks.contains(block.id) ? "[x] " : "[ ] ") + "\(index): " + BlockMarkdown.serialize([block])
+            }
+            write(report: lines.joined(separator: "\n"), to: "blocks.txt")
         case "/sidebar":
             // The task window's sidebar folded (collapsed=1) or not, for a snapshot.
             TaskDashboardModel.current?.sidebarCollapsed = query["collapsed"] == "1"

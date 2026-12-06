@@ -27,6 +27,23 @@ final class BlockEditorModel {
     /// A block being dragged by its handle, and where it would land.
     var draggingID: UUID?
     var dropTarget: DropTarget?
+    /// An image dragged by itself (out of a row, or a lone one), by its block and place.
+    var draggingImage: ImageRef?
+
+    struct ImageRef: Equatable {
+        var block: UUID
+        var index: Int
+    }
+
+    /// Something is being dragged in the editor.
+    var isDragging: Bool { draggingID != nil || draggingImage != nil }
+
+    /// Whole blocks picked, as one selection across lines (⌘A twice, or a drag from one
+    /// line onto others): ⌘C copies them as Markdown, ⌫ deletes them, ⎋ lets go.
+    var selectedBlocks: Set<UUID> = []
+    var hasBlockSelection: Bool { !selectedBlocks.isEmpty }
+    /// Where each block sits in the window (top-left origin), for a drag across lines.
+    @ObservationIgnored var rowFrames: [UUID: CGRect] = [:]
 
     struct SlashState: Equatable {
         var blockID: UUID
@@ -36,9 +53,12 @@ final class BlockEditorModel {
         var highlighted = 0
     }
 
+    /// Where a drag would land: above or below a block, or — for images — beside the
+    /// images of an image block, at `slot` in its row (0 before the first).
     struct DropTarget: Equatable {
         var id: UUID
         var below: Bool
+        var slot: Int? = nil
     }
 
     enum Caret: Equatable { case start, end, offset(Int) }
@@ -250,6 +270,153 @@ final class BlockEditorModel {
         guard blocks.indices.contains(target) else { return }
         blocks.swapAt(index, target)
         commit()
+    }
+
+    // MARK: Selecting across blocks
+
+    func selectAllBlocks() {
+        selectedBlocks = Set(blocks.map(\.id))
+        slash = nil
+    }
+
+    /// Every block from one to another, both included, in either order.
+    func selectBlocks(from start: UUID, to end: UUID) {
+        guard let from = index(of: start), let to = index(of: end) else { return }
+        let picked = Set(blocks[min(from, to)...max(from, to)].map(\.id))
+        if picked != selectedBlocks { selectedBlocks = picked }
+    }
+
+    func clearBlockSelection() {
+        if !selectedBlocks.isEmpty { selectedBlocks = [] }
+    }
+
+    /// The block whose row is at a point in the window (top-left origin); above the
+    /// first the first, below the last the last.
+    func block(atWindowPoint point: CGPoint) -> UUID? {
+        let rows = blocks.compactMap { block in rowFrames[block.id].map { (block.id, $0) } }
+        guard let first = rows.first, let last = rows.last else { return nil }
+        if point.y < first.1.minY { return first.0 }
+        if point.y > last.1.maxY { return last.0 }
+        return rows.first { $0.1.minY <= point.y && point.y <= $0.1.maxY }?.0
+            ?? rows.min { abs($0.1.midY - point.y) < abs($1.1.midY - point.y) }?.0
+    }
+
+    /// The blocks picked, as Markdown.
+    var selectedMarkdown: String {
+        BlockMarkdown.serialize(blocks.filter { selectedBlocks.contains($0.id) })
+    }
+
+    func copySelection() {
+        guard hasBlockSelection else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(selectedMarkdown, forType: .string)
+    }
+
+    /// The blocks picked taken out; the caret goes where they were.
+    func deleteSelection() {
+        guard hasBlockSelection, let first = blocks.firstIndex(where: { selectedBlocks.contains($0.id) }) else { return }
+        blocks.removeAll { selectedBlocks.contains($0.id) }
+        selectedBlocks = []
+        if blocks.isEmpty { blocks = [DocBlock(.text(""))] }
+        commit()
+        let landing = blocks[min(first, blocks.count - 1)...].first(where: \.isText) ?? blocks[..<min(first, blocks.count)].last(where: \.isText)
+        if let landing { focus(landing.id, .start) } else { focusEnd() }
+    }
+
+    // MARK: Images in a row
+
+    /// What is being dragged, as images: one dragged by itself, or every image of an
+    /// image block dragged by its handle. Nil for anything else.
+    var draggedImages: [DocImage]? {
+        if let ref = draggingImage {
+            guard let images = blocks.first(where: { $0.id == ref.block })?.images, images.indices.contains(ref.index) else { return nil }
+            return [images[ref.index]]
+        }
+        return draggingID.flatMap { id in blocks.first { $0.id == id }?.images }
+    }
+
+    /// Whether dropping at this slot of this block would change nothing (an image put
+    /// back where it is).
+    func isStill(at target: UUID, slot: Int) -> Bool {
+        if let ref = draggingImage { return ref.block == target && (slot == ref.index || slot == ref.index + 1) }
+        return draggingID == target
+    }
+
+    /// The drag let go where it was aimed: images beside images, an image out of its row
+    /// above or below a block, a block above or below another.
+    @discardableResult
+    func performDrop() -> Bool {
+        defer {
+            dropTarget = nil
+            draggingID = nil
+            draggingImage = nil
+        }
+        guard let landing = dropTarget else { return false }
+        if let slot = landing.slot {
+            dropImages(into: landing.id, at: slot)
+        } else if draggingImage != nil {
+            takeOutImage(to: landing)
+        } else if let dragging = draggingID {
+            move(dragging, to: landing)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// What is dragged goes into an image block's row at `slot`: a lone image or a row
+    /// joins it, an image of the same row moves along it.
+    func dropImages(into target: UUID, at slot: Int) {
+        guard let moving = draggedImages, let targetIndex = index(of: target), var row = blocks[targetIndex].images else { return }
+        var slot = min(max(slot, 0), row.count)
+        if let ref = draggingImage {
+            guard let sourceIndex = index(of: ref.block), var source = blocks[sourceIndex].images,
+                  source.indices.contains(ref.index) else { return }
+            if ref.block == target {
+                row.remove(at: ref.index)
+                if ref.index < slot { slot -= 1 }
+                row.insert(moving[0], at: slot)
+            } else {
+                source.remove(at: ref.index)
+                row.insert(moving[0], at: slot)
+                setImages(source, of: ref.block)
+            }
+        } else if let id = draggingID, id != target {
+            row.insert(contentsOf: moving, at: slot)
+            blocks.removeAll { $0.id == id }
+        } else {
+            return
+        }
+        setImages(row, of: target)
+        commit()
+    }
+
+    /// An image dragged out of its row onto a block: an image block of its own, above or below it.
+    func takeOutImage(to target: DropTarget) {
+        guard let ref = draggingImage, let sourceIndex = index(of: ref.block), var source = blocks[sourceIndex].images,
+              source.indices.contains(ref.index), !(ref.block == target.id && source.count == 1) else { return }
+        let image = source.remove(at: ref.index)
+        let lone = DocBlock(.image(alt: image.alt, source: image.source))
+        setImages(source, of: ref.block)
+        if let anchor = index(of: target.id) {
+            blocks.insert(lone, at: target.below ? anchor + 1 : anchor)
+        } else {
+            blocks.insert(lone, at: min(sourceIndex, blocks.count))
+        }
+        commit()
+    }
+
+    /// A row of images back to an image block each (its menu).
+    func splitImages(_ id: UUID) {
+        guard let index = index(of: id), case .images(let images) = blocks[index].kind else { return }
+        blocks.replaceSubrange(index...index, with: images.map { DocBlock(.image(alt: $0.alt, source: $0.source)) })
+        commit()
+    }
+
+    /// An image block's images set to these: a row, a lone image, or the block gone.
+    private func setImages(_ images: [DocImage], of id: UUID) {
+        guard let index = index(of: id) else { return }
+        if let kind = DocBlock.kind(for: images) { blocks[index].kind = kind } else { blocks.remove(at: index) }
     }
 
     /// Where a dragged block lands: above or below the block it was dropped on.
