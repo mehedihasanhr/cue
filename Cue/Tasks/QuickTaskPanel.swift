@@ -332,6 +332,9 @@ final class QuickTaskPanel: NSPanel {
     private var stripHeight: CGFloat = 32
 
     override func sendEvent(_ event: NSEvent) {
+        // Clicked back into after another app was used: over it again, with the keyboard.
+        // A panel that does not activate Cue, so Cue stays in the background.
+        comeForward(on: event, activate: false)
         if event.type == .leftMouseDown, movesByTopStrip, onTopStrip(event.locationInWindow) {
             move(from: event)
             return

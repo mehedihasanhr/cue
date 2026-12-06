@@ -361,10 +361,11 @@ final class EditorWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    /// Clicked back into after another app was used, it comes up over that app with the
+    /// keyboard (it had dropped to the normal level on losing it) — over a full-screen app
+    /// too, where Cue itself is not activated.
     override func sendEvent(_ event: NSEvent) {
-        if activatesOnClick, !NSApp.isActive, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        comeForward(on: event, activate: activatesOnClick)
         super.sendEvent(event)
     }
 

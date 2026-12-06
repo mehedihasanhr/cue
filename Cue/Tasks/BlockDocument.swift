@@ -26,13 +26,19 @@ nonisolated struct DocBlock: Identifiable, Equatable {
         case table(DocTable)
     }
 
-    init(id: UUID = UUID(), _ kind: Kind) {
+    /// An image that belongs to the list item above it: drawn under the item's words,
+    /// written indented beneath it in the Markdown, and the list's numbering carries on
+    /// past it. Only images are; anything else under an item is part of its text.
+    var nested = false
+
+    init(id: UUID = UUID(), _ kind: Kind, nested: Bool = false) {
         self.id = id
         self.kind = kind
+        self.nested = nested
     }
 
     /// The same block under a new identity (Duplicate).
-    var copy: DocBlock { DocBlock(kind) }
+    var copy: DocBlock { DocBlock(kind, nested: nested) }
 
     var isText: Bool {
         if case .text = kind { return true }
@@ -387,7 +393,9 @@ nonisolated enum BlockMarkdown {
             // The lines that go on with it (Shift-Return's): under a list item, lines
             // indented beneath it that are not items themselves; under a paragraph, the
             // plain lines right after it.
+            // A line of images among them is the item's own image block (or row).
             var text = line
+            var images: [DocBlock] = []
             let item = !TaskText.splitMark(line).mark.isEmpty && !line.hasPrefix("#") && !line.hasPrefix(">")
             let plain = TaskText.splitMark(line).mark.isEmpty
             while item || plain, index + 1 < lines.count {
@@ -395,12 +403,44 @@ nonisolated enum BlockMarkdown {
                 let trimmed = next.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty, TaskText.splitMark(trimmed).mark.isEmpty, !startsBlock(trimmed, item: item) else { break }
                 if item, !(next.hasPrefix("  ") || next.hasPrefix("\t")) { break }
-                text += EditorMarkdown.lineBreak + trimmed
+                if item, let kind = imagesOnly(trimmed) {
+                    images.append(DocBlock(kind, nested: true))
+                } else if images.isEmpty {
+                    text += EditorMarkdown.lineBreak + trimmed
+                } else {
+                    break // words after the item's images: a paragraph of their own
+                }
                 index += 1
             }
             blocks.append(DocBlock(.text(text)))
+            blocks += images
         }
         return blocks
+    }
+
+    /// The image or row of images a line is, when it is nothing else.
+    static func imagesOnly(_ line: String) -> DocBlock.Kind? {
+        guard line.wholeMatch(of: #/(?:\s*!\[[^\]]*\]\([^)\s]+\))+\s*/#) != nil else { return nil }
+        return DocBlock.kind(for: line.matches(of: #/!\[([^\]]*)\]\(([^)\s]+)\)/#).map { DocImage(alt: String($0.1), source: String($0.2)) })
+    }
+
+    /// Whether a block draws and writes as part of the list item above: an image marked
+    /// as one, with an item (or another of its images) right before it.
+    static func isNested(_ index: Int, in blocks: [DocBlock]) -> Bool {
+        guard blocks.indices.contains(index), blocks[index].nested, blocks[index].images != nil else { return false }
+        var cursor = index - 1
+        while cursor >= 0 {
+            if blocks[cursor].nested, blocks[cursor].images != nil { cursor -= 1; continue }
+            return listFamily(blocks[cursor]) != nil
+        }
+        return false
+    }
+
+    /// How far an item's images are indented in Markdown: to the item's words.
+    private static func indent(under item: DocBlock?, number: Int) -> String {
+        guard let item, case .text(let line) = item.kind else { return "   " }
+        let mark = TaskText.splitMark(line).mark
+        return String(repeating: " ", count: mark.first?.isNumber == true ? "\(max(number, 1)). ".count : 2)
     }
 
     /// A line that is a block of its own rather than more of the line before it. Under
@@ -418,9 +458,16 @@ nonisolated enum BlockMarkdown {
         var out = ""
         var previous: DocBlock?
         var number = 0
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
             if case .text(let line) = block.kind, TaskText.splitMark(line).body.trimmingCharacters(in: .whitespaces).isEmpty,
                TaskText.splitMark(line).mark.isEmpty {
+                continue
+            }
+            // An item's image: on the next line, indented under the item, and the list
+            // goes on after it as if it were not there.
+            if isNested(index, in: blocks) {
+                let indent = indent(under: previous, number: number)
+                out += "\n" + render(block, number: 0).split(separator: "\n", omittingEmptySubsequences: false).map { indent + $0 }.joined(separator: "\n")
                 continue
             }
             let list = listFamily(block)

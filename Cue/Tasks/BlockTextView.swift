@@ -202,31 +202,16 @@ final class BlockTextView: RichTextView {
         insertText(EditorMarkdown.lineBreak, replacementRange: selectedRange())
     }
 
-    /// In a list item an image goes into the item, on a line of its own within it, so
-    /// the list's numbering carries on after it; a second one right after the first sits
-    /// beside it. Anywhere else — and a file anywhere — it is a block of its own, as before.
+    /// In a list item an image goes into the item: under its words, as an image block of
+    /// the item's (beside its last image if it has one), so the list's numbering carries
+    /// on after it and the image can be viewed, resized and dragged like any other.
+    /// Anywhere else — and a file anywhere — it is a block of its own, as before.
     override func insertBlock(markdown: String) {
-        let item = block(at: 0)
-        guard [.bullet, .numbered, .todo, .done].contains(item), markdown.hasPrefix("!["), let textStorage else {
+        guard [.bullet, .numbered, .todo, .done].contains(block(at: 0)), markdown.hasPrefix("!["), let model else {
             super.insertBlock(markdown: markdown)
             return
         }
-        let range = selectedRange()
-        let previous = range.location > 0 ? (string as NSString).character(at: range.location - 1) : nil
-        let attributes = textStorage.length > 0 ? textStorage.attributes(at: 0, effectiveRange: nil) : typingAttributes
-        let piece = NSMutableAttributedString()
-        switch previous {
-        case nil, 0x2028: break
-        case 0xFFFC: piece.append(NSAttributedString(string: " ", attributes: attributes))
-        default: piece.append(NSAttributedString(string: EditorMarkdown.lineBreak, attributes: attributes))
-        }
-        // Built as the second line of an item, so it comes out as the image, not its Markdown.
-        let built = EditorMarkdown.broken(EditorMarkdown.lineBreak + markdown, block: item, style: style, image: imageForSource)
-        piece.append(built.attributedSubstring(from: NSRange(location: 1, length: built.length - 1)))
-        guard shouldChangeText(in: range, replacementString: piece.string) else { return }
-        textStorage.replaceCharacters(in: range, with: piece)
-        didChangeText()
-        setSelectedRange(NSRange(location: range.location + piece.length, length: 0))
+        model.addImage(markdown, toItem: blockID)
     }
 
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }

@@ -71,6 +71,8 @@ private struct BlockRow: View {
                 .opacity(showsHandles ? 1 : 0)
                 .animation(.easeOut(duration: 0.12), value: showsHandles)
             BlockContent(block: block, model: model)
+                // An item's images sit under its words, not under its number.
+                .padding(.leading, model.isNested(block.id) ? EditorStyle.listIndent : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Picked with others across lines: tinted, as selected text is. Not
                 // animated: it follows the pointer, and ⌘A should land at once.

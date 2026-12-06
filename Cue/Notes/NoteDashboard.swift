@@ -139,7 +139,7 @@ final class NoteDashboardWindowController: NSWindowController, NSWindowDelegate 
 
     init(store: NoteStore) {
         self.store = store
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = CueWindow(contentRect: CGRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         let buttons = WindowButtons(close: { [weak window] in window?.performClose(nil) },
                                     minimize: { [weak window] in window?.miniaturize(nil) },
                                     zoom: { [weak window] in window?.zoom(nil) })

@@ -62,6 +62,32 @@ extension NSApplication {
     }
 }
 
+extension NSWindow {
+    /// A click on a Cue window that is not in front with the keyboard: it comes up over
+    /// the app in front and takes the keyboard, and Cue is activated when `activate`.
+    ///
+    /// Cue is a menu-bar agent, and from macOS 14 a click on an agent's window does not
+    /// reliably activate it: the click showed, but what was typed went on to the app in
+    /// front and the window stayed under it — the "panel won't come back" bug. Waiting for
+    /// the window to become key first (as the dashboards did) never fired in that state.
+    /// A click is the user asking for this window, so it is done on the mouse-down.
+    func comeForward(on event: NSEvent, activate: Bool) {
+        guard [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type), !NSApp.isActive || !isKeyWindow else { return }
+        if activate, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        orderFrontRegardless()
+        if !isKeyWindow { makeKey() }
+    }
+}
+
+/// One of Cue's own windows (Tasks, Notes, Settings): a click brings it forward with
+/// the keyboard, and Cue active, whatever app was in front (see `comeForward`).
+final class CueWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        comeForward(on: event, activate: true)
+        super.sendEvent(event)
+    }
+}
+
 /// Builds the per-screen overlay: the frozen screenshot underneath, the interactive
 /// `SelectionView` on top.
 final class OverlayWindowController: NSWindowController {

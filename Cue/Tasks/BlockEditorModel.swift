@@ -101,7 +101,10 @@ final class BlockEditorModel {
         guard let index = index(of: id) else { return 1 }
         var number = 0
         var cursor = index
-        while cursor >= 0, BlockMarkdown.listFamily(blocks[cursor]) == .numbered {
+        while cursor >= 0 {
+            // An item's images are part of it, not a break in the list.
+            if BlockMarkdown.isNested(cursor, in: blocks) { cursor -= 1; continue }
+            guard BlockMarkdown.listFamily(blocks[cursor]) == .numbered else { break }
             number += 1
             cursor -= 1
         }
@@ -398,18 +401,51 @@ final class BlockEditorModel {
         let image = source.remove(at: ref.index)
         let lone = DocBlock(.image(alt: image.alt, source: image.source))
         setImages(source, of: ref.block)
+        let at: Int
         if let anchor = index(of: target.id) {
-            blocks.insert(lone, at: target.below ? anchor + 1 : anchor)
+            at = target.below ? anchor + 1 : anchor
         } else {
-            blocks.insert(lone, at: min(sourceIndex, blocks.count))
+            at = min(sourceIndex, blocks.count)
+        }
+        blocks.insert(lone, at: at)
+        nestIfUnderItem(at)
+        commit()
+    }
+
+    /// An image block put right under a list item (or under that item's images) joins
+    /// the item; anywhere else it stands on its own.
+    private func nestIfUnderItem(_ index: Int) {
+        guard blocks.indices.contains(index), blocks[index].images != nil else { return }
+        blocks[index].nested = true
+        if !BlockMarkdown.isNested(index, in: blocks) { blocks[index].nested = false }
+    }
+
+    /// An image added inside a list item (pasted or dropped there): under the item's
+    /// words, beside the item's last image if it has one.
+    func addImage(_ markdown: String, toItem id: UUID) {
+        guard let index = index(of: id), let added = BlockMarkdown.imagesOnly(markdown), let new = DocBlock(added).images else { return }
+        var end = index + 1
+        while BlockMarkdown.isNested(end, in: blocks) { end += 1 }
+        if end - 1 > index, var row = blocks[end - 1].images {
+            row += new
+            if let kind = DocBlock.kind(for: row) { blocks[end - 1].kind = kind }
+        } else {
+            blocks.insert(DocBlock(added, nested: true), at: end)
         }
         commit()
+        focus(id, .end)
+    }
+
+    /// Whether a block is an item's image, drawn under the item's words.
+    func isNested(_ id: UUID) -> Bool {
+        index(of: id).map { BlockMarkdown.isNested($0, in: blocks) } ?? false
     }
 
     /// A row of images back to an image block each (its menu).
     func splitImages(_ id: UUID) {
         guard let index = index(of: id), case .images(let images) = blocks[index].kind else { return }
-        blocks.replaceSubrange(index...index, with: images.map { DocBlock(.image(alt: $0.alt, source: $0.source)) })
+        let nested = blocks[index].nested
+        blocks.replaceSubrange(index...index, with: images.map { DocBlock(.image(alt: $0.alt, source: $0.source), nested: nested) })
         commit()
     }
 
@@ -424,7 +460,9 @@ final class BlockEditorModel {
         guard id != target.id, let from = index(of: id) else { return }
         let block = blocks.remove(at: from)
         guard let anchor = index(of: target.id) else { blocks.insert(block, at: from); return }
-        blocks.insert(block, at: target.below ? anchor + 1 : anchor)
+        let at = target.below ? anchor + 1 : anchor
+        blocks.insert(block, at: at)
+        nestIfUnderItem(at)
         commit()
     }
 

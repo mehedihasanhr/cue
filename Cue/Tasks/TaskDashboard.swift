@@ -300,7 +300,7 @@ final class TaskDashboardWindowController: NSWindowController, NSWindowDelegate 
     private let model = TaskDashboardModel()
 
     init(store: TaskStore) {
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1240, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = CueWindow(contentRect: CGRect(x: 0, y: 0, width: 1240, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         let buttons = WindowButtons(close: { [weak window] in window?.performClose(nil) },
                                     minimize: { [weak window] in window?.miniaturize(nil) },
                                     zoom: { [weak window] in window?.zoom(nil) })
@@ -353,9 +353,8 @@ final class TaskDashboardWindowController: NSWindowController, NSWindowDelegate 
         if !wasOpen { window.makeFirstResponder(nil) }
     }
 
-    /// Clicked back into, the window comes up over every other app's, with Cue
-    /// active — a menu-bar app is not always activated by a click on its window, and
-    /// would otherwise take the keyboard while staying behind the app in front.
+    /// Made key some other way than a click (a click is `CueWindow`'s): up over every
+    /// other app's, with Cue active.
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window, !NSApp.isActive else { return }
         NSApp.activate(ignoringOtherApps: true)
