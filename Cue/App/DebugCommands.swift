@@ -373,6 +373,14 @@ enum DebugCommands {
             if let project = tasks.projects.first(where: { $0.name == query["name"] }), tasks.tasks(in: project.id).isEmpty {
                 tasks.deleteProject(project)
             }
+        case "/undo":
+            // Edit › Undo (⌘Z) as the menu sends it, down the responder chain; redo=1 for Redo.
+            let line = (responder as? NSResponder)?.undoManager
+            write(report: "\(type(of: responder as Any)) · line: \(line.map { $0.canUndo ? "can undo" : "nothing" } ?? "none") · window: \(window?.undoManager?.canUndo == true ? "can undo" : "nothing") · same: \(line === window?.undoManager)", to: "undo.txt")
+            // To the view with the caret (a window in the background is not key, so the
+            // app's own search for a target would miss it), else as the menu sends it.
+            let action = NSSelectorFromString(query["redo"] == "1" ? "redo:" : "undo:")
+            if (responder as? NSResponder)?.tryToPerform(action, with: nil) != true { NSApp.sendAction(action, to: nil, from: nil) }
         case "/insert-image":
             // An image put in at the caret, as a paste or a drop puts one: cue://debug/insert-image?source=cue://x.png
             (responder as? RichTextView)?.insertBlock(markdown: "![image](\(query["source"] ?? ""))")

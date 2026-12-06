@@ -277,6 +277,28 @@ final class MermaidController {
 
 /// The code itself: plain monospaced text that grows with its lines; ⇥ indents.
 final class CodeTextView: NSTextView {
+
+    // MARK: Undo
+
+    /// This block's own undo history. The window's is one for every block, and a block
+    /// that goes away (two lines joined, one split, blocks deleted, the text loaded
+    /// afresh) left its typing there with this view as the target — ⌘Z then sent it to
+    /// a view no longer there, and Cue crashed. Kept here, it goes with the view.
+    private let ownUndo = UndoManager()
+
+    override var undoManager: UndoManager? { ownUndo }
+
+    @objc func undo(_ sender: Any?) { ownUndo.undo() }
+    @objc func redo(_ sender: Any?) { ownUndo.redo() }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): ownUndo.canUndo
+        case #selector(redo(_:)): ownUndo.canRedo
+        default: super.validateMenuItem(item)
+        }
+    }
+
     var blockID = UUID()
     weak var model: BlockEditorModel?
     var lastCode = ""
