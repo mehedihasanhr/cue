@@ -188,18 +188,44 @@ enum EditorMarkdown {
             } else if line.hasPrefix("```") {
                 inCode = true
                 continue
-            } else if case .image(let alt, let source) = MarkdownBlock.line(line) {
+            } else if !line.contains(lineBreak), case .image(let alt, let source) = MarkdownBlock.line(line) {
                 paragraph = attachment(source: line, image: image(source), fallback: alt.isEmpty ? "Image" : alt, style: style)
-            } else if case .attachment(let name, let source) = MarkdownBlock.line(line) {
+            } else if !line.contains(lineBreak), case .attachment(let name, let source) = MarkdownBlock.line(line) {
                 paragraph = attachment(source: line, image: fileIcon(source), fallback: name, style: style, label: name)
             } else {
                 let (mark, body) = TaskText.splitMark(line)
                 let block: EditorBlock = mark.isEmpty ? .paragraph : (EditorBlock.from(mark: mark) ?? .paragraph)
-                paragraph = inline(body, block: block, style: style)
+                paragraph = body.contains(lineBreak) ? broken(body, block: block, style: style, image: image)
+                                                     : inline(body, block: block, style: style)
             }
             result.append(paragraph)
             if index < lines.count - 1 {
                 result.append(NSAttributedString(string: "\n", attributes: style.attributes(for: EditorStyle.block(of: paragraph.length > 0 ? paragraph.attributes(at: 0, effectiveRange: nil) : [:]))))
+            }
+        }
+        return result
+    }
+
+    /// A line break inside a paragraph or a list item (Shift-Return): the next words go
+    /// on a new line of the same item, as in Notion.
+    nonisolated static let lineBreak = "\u{2028}"
+
+    /// A paragraph or item with lines of its own: each line's words, and a line of
+    /// nothing but images shown as those images, side by side — how an image sits
+    /// inside a list item.
+    static func broken(_ body: String, block: EditorBlock, style: EditorStyle, image: (String) -> NSImage?) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for (index, part) in body.components(separatedBy: lineBreak).enumerated() {
+            if index > 0 { result.append(NSAttributedString(string: lineBreak, attributes: style.attributes(for: block))) }
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            let images = trimmed.matches(of: #/!\[([^\]]*)\]\(([^)\s]+)\)/#)
+            if index > 0, !images.isEmpty, trimmed.wholeMatch(of: #/(?:\s*!\[[^\]]*\]\([^)\s]+\))+\s*/#) != nil {
+                for (number, match) in images.enumerated() {
+                    if number > 0 { result.append(NSAttributedString(string: " ", attributes: style.attributes(for: block))) }
+                    result.append(attachment(source: String(match.0), image: image(String(match.2)), fallback: match.1.isEmpty ? "Image" : String(match.1), style: style))
+                }
+            } else {
+                result.append(inline(part, block: block, style: style))
             }
         }
         return result
@@ -278,15 +304,34 @@ enum EditorMarkdown {
         var out = ""
         var source: String?
         var runs: [(InlineTraits, String)] = []
+        // The words so far, written out before an image that follows them — an image can
+        // sit after words now (on a line of its own inside a list item), not only alone.
+        func flush() {
+            out += written(runs)
+            runs = []
+        }
         attributed.enumerateAttributes(in: range) { attributes, subrange, _ in
             if let attachmentSource = attributes[.cueSource] as? String {
-                if source != attachmentSource { out += attachmentSource; source = attachmentSource }
+                // A file's icon and name are one attachment: written once.
+                if source != attachmentSource {
+                    flush()
+                    out += attachmentSource
+                    source = attachmentSource
+                }
                 return
             }
+            source = nil
             let text = (attributed.string as NSString).substring(with: subrange)
             let traits = block == .code ? .plain : EditorStyle.traits(of: attributes, block: block)
             if let last = runs.last, last.0 == traits { runs[runs.count - 1].1 += text } else { runs.append((traits, text)) }
         }
+        flush()
+        return out
+    }
+
+    /// Runs of words with their marks around them.
+    private static func written(_ runs: [(InlineTraits, String)]) -> String {
+        var out = ""
         for (traits, text) in runs {
             // Marks hug the words: `**bold** ` rather than `** bold**`.
             let leading = text.prefix { $0.isWhitespace }

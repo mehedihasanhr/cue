@@ -149,6 +149,7 @@ enum DebugCommands {
             case "esc": #selector(NSResponder.cancelOperation(_:))
             case "tab": #selector(NSResponder.insertTab(_:))
             case "selectall": #selector(NSResponder.selectAll(_:))
+            case "linebreak": #selector(NSResponder.insertLineBreak(_:))
             case "copy": #selector(NSText.copy(_:))
             default: nil
             }
@@ -372,6 +373,9 @@ enum DebugCommands {
             if let project = tasks.projects.first(where: { $0.name == query["name"] }), tasks.tasks(in: project.id).isEmpty {
                 tasks.deleteProject(project)
             }
+        case "/insert-image":
+            // An image put in at the caret, as a paste or a drop puts one: cue://debug/insert-image?source=cue://x.png
+            (responder as? RichTextView)?.insertBlock(markdown: "![image](\(query["source"] ?? ""))")
         case "/test-image":
             let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Cue Debug", isDirectory: true)
             if let source = query["remove"], let file = tasks.imageURL(for: source) {

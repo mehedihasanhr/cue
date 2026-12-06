@@ -384,9 +384,31 @@ nonisolated enum BlockMarkdown {
                 continue
             }
 
-            blocks.append(DocBlock(.text(line)))
+            // The lines that go on with it (Shift-Return's): under a list item, lines
+            // indented beneath it that are not items themselves; under a paragraph, the
+            // plain lines right after it.
+            var text = line
+            let item = !TaskText.splitMark(line).mark.isEmpty && !line.hasPrefix("#") && !line.hasPrefix(">")
+            let plain = TaskText.splitMark(line).mark.isEmpty
+            while item || plain, index + 1 < lines.count {
+                let next = lines[index + 1]
+                let trimmed = next.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty, TaskText.splitMark(trimmed).mark.isEmpty, !startsBlock(trimmed, item: item) else { break }
+                if item, !(next.hasPrefix("  ") || next.hasPrefix("\t")) { break }
+                text += EditorMarkdown.lineBreak + trimmed
+                index += 1
+            }
+            blocks.append(DocBlock(.text(text)))
         }
         return blocks
+    }
+
+    /// A line that is a block of its own rather than more of the line before it. Under
+    /// a list item an image is part of the item; under a paragraph it stands alone.
+    private static func startsBlock(_ line: String, item: Bool) -> Bool {
+        if line.hasPrefix("```") || line.hasPrefix("|") || line.hasPrefix(tableOptionsPrefix) || isDivider(line) { return true }
+        if item { return false }
+        return line.hasPrefix("![") || line.wholeMatch(of: #/\[([^\]]+)\]\((cue-file://[^)\s]+)\)/#) != nil
     }
 
     /// Blocks back to Markdown: a blank line between blocks, list items of a list on
@@ -425,9 +447,9 @@ nonisolated enum BlockMarkdown {
                 while line.last == " " { line.removeLast() }
             }
             if listFamily(block) == .numbered {
-                return "\(number). " + TaskText.splitMark(line).body
+                line = "\(number). " + TaskText.splitMark(line).body
             }
-            return line
+            return broken(line)
         case .code(let language, let code):
             return "```\(language)\n\(code)\n```"
         case .divider:
@@ -445,6 +467,29 @@ nonisolated enum BlockMarkdown {
             lines += table.rows.dropFirst().map(row)
             return lines.joined(separator: "\n")
         }
+    }
+
+    /// A line with lines of its own (Shift-Return) as Markdown: under a list item each
+    /// is indented to the item's words, so it stays in the item; in a paragraph it is
+    /// the next line of the paragraph; a heading cannot break, so its lines join.
+    private static func broken(_ line: String) -> String {
+        guard line.contains(EditorMarkdown.lineBreak) else { return line }
+        let mark = TaskText.splitMark(line).mark
+        let indent: String
+        if mark.isEmpty {
+            indent = ""
+        } else if mark.hasPrefix("#") {
+            return line.replacingOccurrences(of: EditorMarkdown.lineBreak, with: " ")
+        } else if mark.hasPrefix(">") {
+            indent = "> "
+        } else {
+            // To the item's words: three for `1. `, two for `- ` and `- [ ] `.
+            indent = String(repeating: " ", count: mark.first?.isNumber == true ? mark.count : 2)
+        }
+        var parts = line.components(separatedBy: EditorMarkdown.lineBreak).map { $0.trimmingCharacters(in: .whitespaces) }
+        // A new line left empty at the end (the caret's) is not kept.
+        while parts.count > 1, parts.last?.isEmpty == true { parts.removeLast() }
+        return parts.joined(separator: "\n" + indent)
     }
 
     enum ListFamily { case bullet, numbered, todo }

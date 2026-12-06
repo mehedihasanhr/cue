@@ -104,6 +104,12 @@ final class BlockTextView: RichTextView {
     /// While blocks are picked, ⌫ deletes them and ⎋ lets go; anything else lets go
     /// and goes on as usual in this line.
     override func keyDown(with event: NSEvent) {
+        // Shift-Return is a line break, not a new block (AppKit sends it as a newline).
+        if (event.keyCode == 36 || event.keyCode == 76), event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift,
+           model?.hasBlockSelection != true, !slashOpen {
+            insertLineBreak(nil)
+            return
+        }
         if let model, model.hasBlockSelection {
             switch event.keyCode {
             case 51, 117: // delete, forward delete
@@ -169,7 +175,39 @@ final class BlockTextView: RichTextView {
         model?.split(blockID, before: beforeLine, after: afterLine)
     }
 
-    override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
+    /// Shift-Return: a new line in the same paragraph or list item — not a new item.
+    override func insertLineBreak(_ sender: Any?) {
+        if slashOpen { model?.slashKey(.choose); return }
+        insertText(EditorMarkdown.lineBreak, replacementRange: selectedRange())
+    }
+
+    /// In a list item an image goes into the item, on a line of its own within it, so
+    /// the list's numbering carries on after it; a second one right after the first sits
+    /// beside it. Anywhere else — and a file anywhere — it is a block of its own, as before.
+    override func insertBlock(markdown: String) {
+        let item = block(at: 0)
+        guard [.bullet, .numbered, .todo, .done].contains(item), markdown.hasPrefix("!["), let textStorage else {
+            super.insertBlock(markdown: markdown)
+            return
+        }
+        let range = selectedRange()
+        let previous = range.location > 0 ? (string as NSString).character(at: range.location - 1) : nil
+        let attributes = textStorage.length > 0 ? textStorage.attributes(at: 0, effectiveRange: nil) : typingAttributes
+        let piece = NSMutableAttributedString()
+        switch previous {
+        case nil, 0x2028: break
+        case 0xFFFC: piece.append(NSAttributedString(string: " ", attributes: attributes))
+        default: piece.append(NSAttributedString(string: EditorMarkdown.lineBreak, attributes: attributes))
+        }
+        // Built as the second line of an item, so it comes out as the image, not its Markdown.
+        let built = EditorMarkdown.broken(EditorMarkdown.lineBreak + markdown, block: item, style: style, image: imageForSource)
+        piece.append(built.attributedSubstring(from: NSRange(location: 1, length: built.length - 1)))
+        guard shouldChangeText(in: range, replacementString: piece.string) else { return }
+        textStorage.replaceCharacters(in: range, with: piece)
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + piece.length, length: 0))
+    }
+
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }
 
     override func deleteForward(_ sender: Any?) {
