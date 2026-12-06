@@ -47,7 +47,10 @@ final class TaskDashboardModel {
     }
 
     var selection: TaskDashboardSelection {
-        didSet { UserDefaults.standard.set(selection.rawValue, forKey: Self.selectionKey) }
+        didSet {
+            UserDefaults.standard.set(selection.rawValue, forKey: Self.selectionKey)
+            if selection != oldValue { clearSelection() }
+        }
     }
     var layout: Layout {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: Self.layoutKey) }
@@ -78,7 +81,9 @@ final class TaskDashboardModel {
 
     /// Whether the sidebar is away, by choice or for want of room.
     var sidebarHidden: Bool { sidebarCollapsed || sidebarSqueezedOut }
-    var query = ""
+    var query = "" {
+        didSet { if query != oldValue { clearSelection() } }
+    }
     /// The task in the side peek — or on its own page.
     var openTaskID: UUID? {
         didSet { if openTaskID == nil { taskAsPage = false } }
@@ -115,6 +120,78 @@ final class TaskDashboardModel {
     struct TaskDrop: Equatable {
         var id: UUID
         var below: Bool
+    }
+
+    // MARK: Picking tasks for a bulk change
+
+    /// The tasks picked (⌘-click, ⇧-click, a row's box, ⌘A): the bar at the foot of the
+    /// page changes them all at once. Only tasks on the page now can stay picked.
+    var selectedIDs: Set<UUID> = []
+    /// Where a ⇧-click picks from: the task picked or unpicked last.
+    private var selectionAnchor: UUID?
+    /// The tasks on the page, top to bottom, as the table or board shows them: what a
+    /// ⇧-click picks a run of and ⌘A picks. Kept by the page as it lays out.
+    var visibleOrder: [UUID] = [] {
+        didSet {
+            guard !selectedIDs.isEmpty else { return }
+            let shown = selectedIDs.intersection(visibleOrder)
+            if shown != selectedIDs { selectedIDs = shown }
+        }
+    }
+
+    var isPicking: Bool { !selectedIDs.isEmpty }
+
+    func isSelected(_ id: UUID) -> Bool { selectedIDs.contains(id) }
+
+    func toggleSelected(_ id: UUID) {
+        if selectedIDs.remove(id) == nil { selectedIDs.insert(id) }
+        selectionAnchor = id
+    }
+
+    /// Picks every task from the last one picked to this one, as shown; with nothing
+    /// picked yet, just this one.
+    func extendSelection(to id: UUID) {
+        guard let anchor = selectionAnchor, let from = visibleOrder.firstIndex(of: anchor),
+              let to = visibleOrder.firstIndex(of: id) else {
+            toggleSelected(id)
+            return
+        }
+        selectedIDs.formUnion(visibleOrder[min(from, to)...max(from, to)])
+    }
+
+    /// Picks these tasks, or unpicks them when every one is picked already (a group's box).
+    func toggleSelected(all ids: [UUID]) {
+        if !ids.isEmpty, ids.allSatisfy(selectedIDs.contains) {
+            selectedIDs.subtract(ids)
+        } else {
+            selectedIDs.formUnion(ids)
+        }
+        selectionAnchor = ids.last
+    }
+
+    func selectAll() {
+        selectedIDs = Set(visibleOrder)
+        selectionAnchor = visibleOrder.first
+    }
+
+    func clearSelection() {
+        guard !selectedIDs.isEmpty || selectionAnchor != nil else { return }
+        selectedIDs = []
+        selectionAnchor = nil
+    }
+
+    /// A click on a row or a card: ⌘ picks or unpicks the task, ⇧ picks the run from the
+    /// last one picked; a plain click opens it, and lets go of anything picked.
+    func click(_ id: UUID) {
+        let keys = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if keys.contains(.command) {
+            toggleSelected(id)
+        } else if keys.contains(.shift) {
+            extendSelection(to: id)
+        } else {
+            clearSelection()
+            openTaskID = id
+        }
     }
 
     /// A task dropped above or below another: it takes that place, and that task's
@@ -384,9 +461,16 @@ struct TaskDashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: Self.windowRadius, style: .continuous))
         .ignoresSafeArea()
         .background { shortcuts }
-        // ⎋ leaves the task, from the peek or the page alike.
+        // ⎋ lets go of the tasks picked first, then leaves the task, from the peek or
+        // the page alike.
         .onExitCommand {
-            if model.viewingImage != nil { model.viewingImage = nil } else { model.openTaskID = nil }
+            if model.viewingImage != nil {
+                model.viewingImage = nil
+            } else if model.isPicking {
+                model.clearSelection()
+            } else {
+                model.openTaskID = nil
+            }
         }
         .onChange(of: store.projects) { _, projects in
             // A project deleted (here or by a sync) leaves nothing to show.
@@ -394,7 +478,12 @@ struct TaskDashboardView: View {
         }
         .confirmationDialog(deletionTitle, isPresented: Binding(get: { model.pendingDeletion != nil }, set: { if !$0 { model.pendingDeletion = nil } }), presenting: model.pendingDeletion) { deletion in
             Button("Delete", role: .destructive) {
-                if case .task(let task) = deletion, model.openTaskID == task.id { model.openTaskID = nil }
+                switch deletion {
+                case .task(let task) where model.openTaskID == task.id: model.openTaskID = nil
+                case .tasks(let tasks) where tasks.contains(where: { $0.id == model.openTaskID }): model.openTaskID = nil
+                default: break
+                }
+                if case .tasks = deletion { model.clearSelection() }
                 store.delete(deletion)
                 model.pendingDeletion = nil
             }
@@ -402,6 +491,7 @@ struct TaskDashboardView: View {
         } message: { deletion in
             switch deletion {
             case .task(let task): Text(task.title)
+            case .tasks(let tasks): Text(Self.titles(of: tasks))
             case .project(let project): Text(store.deletionSummary(for: project))
             }
         }
@@ -417,23 +507,48 @@ struct TaskDashboardView: View {
         model.openTaskID.flatMap { id in store.tasks.first { $0.id == id } }
     }
 
+    /// ⌘A: in a text being typed, its own Select All; anywhere else, every task shown.
+    /// (The shortcut would otherwise take ⌘A away from the search field and the editor.)
+    private func selectAll() {
+        if NSApp.keyWindow?.firstResponder is NSText {
+            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+        } else if !model.taskAsPage {
+            model.selectAll()
+        }
+    }
+
+    /// A few titles, then how many more: what a bulk deletion asks about.
+    private static func titles(of tasks: [TaskItem]) -> String {
+        let named = tasks.prefix(5).map(\.title).joined(separator: "\n")
+        return tasks.count > 5 ? named + "\nand \(tasks.count - 5) more" : named
+    }
+
     private var deletionTitle: String {
         switch model.pendingDeletion {
         case .task: "Delete this task?"
+        case .tasks(let tasks): tasks.count == 1 ? "Delete this task?" : "Delete \(tasks.count) tasks?"
         case .project: "Delete this project?"
         case nil: ""
         }
     }
 
-    /// The window's keys: ⌘N a new task, ⌘F search, ⌘1 / ⌘2 table or board,
-    /// ⌘⌫ delete the open task, ⌃⌘S the sidebar.
+    /// The window's keys: ⌘N a new task, ⌘F search, ⌘1 / ⌘2 table or board, ⌘A pick
+    /// every task shown, ⌘⌫ delete the tasks picked (else the open one), ⌃⌘S the sidebar.
     private var shortcuts: some View {
         ZStack {
             Button("") { model.composeNew() }.keyboardShortcut("n")
             Button("") { model.searchFocus += 1 }.keyboardShortcut("f")
             Button("") { model.layout = .list }.keyboardShortcut("1")
             Button("") { model.layout = .board }.keyboardShortcut("2")
-            Button("") { if let task = openTask { model.pendingDeletion = .task(task) } }.keyboardShortcut(.delete, modifiers: .command)
+            Button("") { selectAll() }.keyboardShortcut("a")
+            Button("") {
+                let picked = store.tasks.filter { model.isSelected($0.id) }
+                if !picked.isEmpty {
+                    model.pendingDeletion = .tasks(picked)
+                } else if let task = openTask {
+                    model.pendingDeletion = .task(task)
+                }
+            }.keyboardShortcut(.delete, modifiers: .command)
             Button("") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.control, .command])
         }
         .hidden()
@@ -1047,11 +1162,42 @@ private struct TaskDashboardMain: View {
                 TaskBoard(store: store, tasks: shown)
             }
         }
-        // A click on the page outside the side peek closes it. Rows, cards, buttons
-        // and menus take their own clicks first, so a click on another task opens
-        // that one instead.
+        // A click on the page outside the side peek closes it, and lets go of the tasks
+        // picked. Rows, cards, buttons and menus take their own clicks first, so a click
+        // on another task opens that one instead.
         .contentShape(Rectangle())
-        .onTapGesture { model.closePeek() }
+        .onTapGesture {
+            model.clearSelection()
+            model.closePeek()
+        }
+        .overlay(alignment: .bottom) {
+            if !picked.isEmpty {
+                TaskBulkBar(store: store, tasks: picked, total: model.visibleOrder.count)
+                    .padding(.bottom, 20)
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: picked.isEmpty)
+        .onChange(of: order, initial: true) { _, order in model.visibleOrder = order }
+    }
+
+    /// The tasks picked, as they are now.
+    private var picked: [TaskItem] {
+        guard model.isPicking else { return [] }
+        return shown.filter { model.isSelected($0.id) }
+    }
+
+    /// The tasks as the page lays them out, top to bottom: the table's groups (a folded
+    /// one shows none) or the board's columns, each in its own order.
+    private var order: [UUID] {
+        let names = Dictionary(store.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let table = model.layout == .list
+        let statuses = table ? groups.filter { !model.collapsed.contains($0) } : TaskDashboardQuery.statusOrder
+        return statuses.flatMap { status in
+            TaskDashboardQuery.sorted(shown.filter { $0.status == status }, order: model.manualOrder,
+                                      sort: table ? model.sort : nil, projectNames: names).map(\.id)
+        }
     }
 
     /// What the page lists: every match for a search, else the chosen list or project.
@@ -1218,10 +1364,14 @@ enum TaskDate {
     static func short(_ date: Date) -> String { formatter.string(from: date) }
 }
 
-/// The table's columns: a gutter for the drag handle, the name taking what is left,
-/// and fixed widths for the properties.
+/// The table's columns: a gutter for the box that picks a row and the drag handle, the
+/// name taking what is left, and fixed widths for the properties.
 private enum TableColumns {
-    static let gutter: CGFloat = 28
+    /// The box, then the handle.
+    static let check: CGFloat = 18
+    static let gutter: CGFloat = check + 28
+    /// Room kept right of the table (the gutter is the room on the left).
+    static let trailing: CGFloat = TaskDashboardMain.margin - 28
     static let name: CGFloat = 280
     static let status: CGFloat = 150
     static let assignee: CGFloat = 160
@@ -1263,8 +1413,10 @@ private struct TaskTable: View {
                                                                         projectNames: projectNames))
                         }
                     }
-                    .frame(width: max(proxy.size.width - (TaskDashboardMain.margin - TableColumns.gutter) * 2, TableColumns.minimumWidth(assignee: showsAssignee)), alignment: .leading)
-                    .padding(.horizontal, TaskDashboardMain.margin - TableColumns.gutter)
+                    .frame(width: max(proxy.size.width - (TaskDashboardMain.margin - TableColumns.gutter) - TableColumns.trailing,
+                                      TableColumns.minimumWidth(assignee: showsAssignee)), alignment: .leading)
+                    .padding(.leading, TaskDashboardMain.margin - TableColumns.gutter)
+                    .padding(.trailing, TableColumns.trailing)
                     .padding(.bottom, 40)
                 }
             }
@@ -1280,6 +1432,7 @@ private struct TableGroup: View {
     let showsAssignee: Bool
     let tasks: [TaskItem]
     @Environment(TaskDashboardModel.self) private var model
+    @State private var headingHovered = false
 
     var body: some View {
         let folded = model.collapsed.contains(status)
@@ -1345,7 +1498,24 @@ private struct TableGroup: View {
         }
     }
 
+    /// The headings, with a box in the gutter that picks the whole group (or lets it go).
     private var columnHeadings: some View {
+        let ids = tasks.map(\.id)
+        let picked = ids.filter(model.isSelected).count
+        return HStack(spacing: 0) {
+            SelectBox(on: !ids.isEmpty && picked == ids.count, some: picked > 0 && picked < ids.count,
+                      help: picked == ids.count && !ids.isEmpty ? "Unselect \(status.title)" : "Select every task in \(status.title)") {
+                model.toggleSelected(all: ids)
+            }
+            .frame(width: TableColumns.gutter, alignment: .leading)
+            .opacity(headingHovered || model.isPicking ? 1 : 0)
+            .disabled(ids.isEmpty)
+            headings
+        }
+        .onHover { headingHovered = $0 }
+    }
+
+    private var headings: some View {
         HStack(spacing: 0) {
             heading("Task name", symbol: "textformat", column: .name, width: nil)
             Hairline(axis: .vertical)
@@ -1364,7 +1534,6 @@ private struct TableGroup: View {
         .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .top) { Hairline() }
         .overlay(alignment: .bottom) { Hairline() }
-        .padding(.leading, TableColumns.gutter)
     }
 
     /// A heading is a button: clicking it sorts by that column, greatest first, then
@@ -1451,9 +1620,16 @@ private struct TableRow: View {
     @State private var height: CGFloat = 36
 
     var body: some View {
+        let picked = model.isSelected(task.id)
         HStack(spacing: 0) {
+            // Every row's box shows while any is picked, so more can be added at a click.
+            SelectBox(on: picked, help: picked ? "Unselect" : "Select (⌘-click a row, ⇧-click for a run)") {
+                model.toggleSelected(task.id)
+            }
+            .frame(width: TableColumns.check)
+            .opacity(hovering || model.isPicking ? 1 : 0)
             DragDots()
-                .frame(width: TableColumns.gutter, height: 24)
+                .frame(width: TableColumns.gutter - TableColumns.check, height: 24)
                 .contentShape(Rectangle())
                 .opacity(hovering ? 1 : 0)
                 // A click is a button, a drag still carries the row (the row's own drag
@@ -1497,12 +1673,12 @@ private struct TableRow: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .background(open ? NotionStyle.openRow : hovering ? NotionStyle.hover : .clear)
+            .background(picked ? NotionStyle.pickedRow : open ? NotionStyle.openRow : hovering ? NotionStyle.hover : .clear)
             .overlay(alignment: .bottom) { Hairline() }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture { model.openTaskID = task.id }
+        .onTapGesture { model.click(task.id) }
         .taskDragging(task, store: store, height: height)
         .background {
             GeometryReader { proxy in
@@ -1514,7 +1690,7 @@ private struct TableRow: View {
         .contextMenu { TaskRowMenu(store: store, task: task) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(task.title)
-        .accessibilityAddTraits(open ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAddTraits(open || picked ? [.isSelected, .isButton] : .isButton)
     }
 
     private var nameCell: some View {
@@ -2049,21 +2225,31 @@ private struct BoardCard: View {
     @State private var hovering = false
 
     var body: some View {
+        let picked = model.isSelected(task.id)
         TaskCardFace(store: store, task: task)
             .help(task.title)
             .background(NotionStyle.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(open ? NotionStyle.accent.opacity(0.8) : NotionStyle.divider, lineWidth: open ? 1.5 : 1))
+            .background(picked ? NotionStyle.pickedRow : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(picked || open ? NotionStyle.accent.opacity(picked ? 1 : 0.8) : NotionStyle.divider, lineWidth: picked || open ? 1.5 : 1))
+            .overlay(alignment: .topTrailing) {
+                if picked || (hovering && model.isPicking) {
+                    SelectBox(on: picked, help: picked ? "Unselect" : "Select") { model.toggleSelected(task.id) }
+                        .padding(.top, 2)
+                        .padding(.trailing, 6)
+                }
+            }
             // Under the pointer the card lifts a little, as if picked up.
             .shadow(color: .black.opacity(hovering ? 0.1 : 0.04), radius: hovering ? 6 : 2, y: hovering ? 3 : 1)
             .offset(y: hovering ? -1 : 0)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hovering)
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .onHover { hovering = $0 }
-            .onTapGesture { model.openTaskID = task.id }
+            .onTapGesture { model.click(task.id) }
             .taskDragging(task, store: store, height: 80, inset: 0, look: .card)
         .contextMenu { TaskRowMenu(store: store, task: task) }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(open ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAddTraits(open || picked ? [.isSelected, .isButton] : .isButton)
     }
 }
 

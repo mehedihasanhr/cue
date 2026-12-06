@@ -22,6 +22,12 @@ import WebKit
 ///     cue://debug/image-frame[?off=1]       holds every image's resize frame open
 ///     cue://debug/sort?column=priority      a table heading clicked (again: the other way, then off)
 ///     cue://debug/sidebar?folded=a,b        sidebar folders and sections folded (ids, section.projects)
+///     cue://debug/select?project=Name&index=0,2  the task page on a project (or list=archived,
+///                                            layout=board), the tasks shown at
+///                                            those places picked (as ⌘-click), shift=4 a run to there
+///                                            (as ⇧-click), action=all|none; bulk=status:review,
+///                                            priority:high, move:none, archive, unarchive, delete
+///                                            changes them all → picked list in select.txt
 ///     cue://debug/snapshot?name=a           the Tasks window drawn to ~/Pictures/Cue Debug/a.png
 ///                                            (window=pinned draws the newest pinned capture instead,
 ///                                             window=notes the notes dashboard)
@@ -314,6 +320,44 @@ enum DebugCommands {
                 model.sort = TaskSort.next(after: model.sort, column: column)
             }
             write(report: model.sort.map { "\($0.column.rawValue) \($0.descending ? "descending" : "ascending")" } ?? "none", to: "sort.txt")
+        case "/select":
+            guard let model = TaskDashboardModel.current else { return }
+            if let name = query["project"], let project = tasks.projects.first(where: { $0.name == name }) {
+                model.selection = .project(project.id)
+            }
+            if let list = query["list"].flatMap({ TaskDashboardSelection(rawValue: "list:" + $0) }) { model.selection = list }
+            if let layout = query["layout"].flatMap(TaskDashboardModel.Layout.init(rawValue:)) { model.layout = layout }
+            let order = model.visibleOrder
+            for index in (query["index"] ?? "").split(separator: ",").compactMap({ Int($0) }) where order.indices.contains(index) {
+                model.toggleSelected(order[index])
+            }
+            if let index = query["shift"].flatMap(Int.init), order.indices.contains(index) { model.extendSelection(to: order[index]) }
+            switch query["action"] {
+            case "all": model.selectAll()
+            case "none": model.clearSelection()
+            default: break
+            }
+            let picked = tasks.tasks.filter { model.isSelected($0.id) }
+            if let bulk = query["bulk"] {
+                let parts = bulk.split(separator: ":", maxSplits: 1).map(String.init)
+                switch parts[0] {
+                case "status": TaskStatus(rawValue: parts[1]).map { status in picked.forEach { tasks.setStatus(status, for: $0) } }
+                case "priority": TaskPriority(rawValue: parts[1]).map { priority in picked.forEach { tasks.setPriority(priority, for: $0) } }
+                case "move": tasks.move(picked, to: tasks.projects.first { $0.name == parts[1] }?.id)
+                case "archive", "unarchive": picked.forEach { tasks.setArchived(parts[0] == "archive", for: $0) }
+                case "delete":
+                    model.clearSelection()
+                    tasks.delete(.tasks(picked))
+                default: break
+                }
+            }
+            // Read after the page has laid out again (a change can take tasks off it).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                let titles = model.visibleOrder.map { id in
+                    (model.isSelected(id) ? "[x] " : "[ ] ") + (tasks.tasks.first { $0.id == id }?.title ?? "?")
+                }
+                write(report: titles.joined(separator: "\n"), to: "select.txt")
+            }
         case "/sidebar":
             // The task window's sidebar folded (collapsed=1) or not, for a snapshot.
             TaskDashboardModel.current?.sidebarCollapsed = query["collapsed"] == "1"

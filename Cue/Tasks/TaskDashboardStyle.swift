@@ -19,6 +19,8 @@ enum NotionStyle {
     static let selectedRow = dynamic(light: rgb(55, 53, 47, 0.08), dark: rgb(255, 255, 255, 0.08))
     /// A row whose task is open beside the table.
     static let openRow = dynamic(light: rgb(35, 131, 226, 0.07), dark: rgb(35, 131, 226, 0.14))
+    /// A row picked for a bulk change: the same blue, a little stronger.
+    static let pickedRow = dynamic(light: rgb(35, 131, 226, 0.13), dark: rgb(35, 131, 226, 0.24))
     static let field = dynamic(light: rgb(55, 53, 47, 0.06), dark: rgb(255, 255, 255, 0.055))
     static let accent = Color(red: 35 / 255, green: 131 / 255, blue: 226 / 255)
 
@@ -173,6 +175,31 @@ struct NotionIconButton: View {
     }
 }
 
+// MARK: - Picking
+
+/// A task's (or a group's) box for picking it for a bulk change: empty, ticked, or a
+/// dash when only some of a group are picked.
+struct SelectBox: View {
+    let on: Bool
+    var some = false
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: on ? "checkmark.square.fill" : some ? "minus.square.fill" : "square")
+                .font(.system(size: 14))
+                .foregroundStyle(on || some ? NotionStyle.accent : NotionStyle.tertiary)
+                .frame(width: 18, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 // MARK: - Menus
 
 /// Pick a status; the current one is ticked off as unavailable.
@@ -302,18 +329,21 @@ struct AssigneeMenu: View {
         .buttonStyle(.plain)
         .help(task.assignee.map { "Assigned to \($0) — click to change" } ?? "Assign to someone")
         .popover(isPresented: $picking, arrowEdge: .bottom) {
-            AssigneePicker(store: store, task: task) { picking = false }
+            AssigneePicker(store: store, tasks: [task]) { picking = false }
         }
     }
 }
 
 /// The dropdown `AssigneeMenu` opens: a search over the organization's people, the
 /// first ten who match, and Unassign. While the website does not list its people yet,
-/// a name typed can be used too (kept in Cue until it does).
-private struct AssigneePicker: View {
+/// a name typed can be used too (kept in Cue until it does). Given several tasks (all
+/// of one organization: the bulk bar's), the person picked gets every one.
+struct AssigneePicker: View {
     let store: TaskStore
-    let task: TaskItem
+    let tasks: [TaskItem]
     let done: () -> Void
+    /// The tasks' organization is the first one's.
+    private var task: TaskItem { tasks[0] }
     @State private var query = ""
     @State private var highlighted = 0
     @FocusState private var focused: Bool
@@ -389,7 +419,7 @@ private struct AssigneePicker: View {
                     Spacer(minLength: 0)
                 }
             }
-            if task.assignee != nil {
+            if tasks.contains(where: { $0.assignee != nil }) {
                 Divider().padding(.vertical, 4)
                 row(highlighted: false) { assign(nil) } label: {
                     Image(systemName: "person.slash").font(.system(size: 11)).foregroundStyle(NotionStyle.secondary)
@@ -403,9 +433,12 @@ private struct AssigneePicker: View {
         .onAppear { focused = true }
     }
 
+    /// The person every one of the tasks is assigned to.
     private func isCurrent(_ person: TaskPerson) -> Bool {
-        if let id = person.membershipID, let current = task.assigneeID { return id == current }
-        return person.name == task.assignee
+        tasks.allSatisfy { task in
+            if let id = person.membershipID, let current = task.assigneeID { return id == current }
+            return person.name == task.assignee
+        }
     }
 
     private func row(highlighted: Bool, _ action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
@@ -420,7 +453,7 @@ private struct AssigneePicker: View {
     }
 
     private func assign(_ person: TaskPerson?) {
-        store.setAssignee(person, for: task)
+        for task in tasks { store.setAssignee(person, for: task) }
         done()
     }
 }

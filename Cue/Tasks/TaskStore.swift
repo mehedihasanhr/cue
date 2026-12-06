@@ -186,6 +186,8 @@ nonisolated enum TaskEvent {
 
 nonisolated enum TaskDeletion: Hashable {
     case task(TaskItem)
+    /// Several tasks picked in the dashboard, deleted together.
+    case tasks([TaskItem])
     case project(TaskProject)
 }
 
@@ -785,6 +787,9 @@ final class TaskStore {
         case .task(let task):
             delete(task)
             return ("Task deleted", task.title)
+        case .tasks(let tasks):
+            tasks.forEach(delete)
+            return (tasks.count == 1 ? "Task deleted" : "\(tasks.count) tasks deleted", tasks.map(\.title).joined(separator: ", "))
         case .project(let project):
             deleteProject(project)
             return ("Project deleted", project.name)
@@ -1046,6 +1051,22 @@ final class TaskStore {
             return
         }
         update(task) { $0.projectID = projectID }
+    }
+
+    /// Moves several tasks at once. Those that can't go (a website task to another
+    /// board) stay where they are, with one notice for them all rather than one each.
+    func move(_ tasks: [TaskItem], to projectID: UUID?) {
+        var refused = 0
+        for task in tasks where task.projectID != projectID {
+            if moveRefusal(task, to: projectID) != nil {
+                refused += 1
+                continue
+            }
+            update(task) { $0.projectID = projectID }
+        }
+        guard refused > 0 else { return }
+        FeedbackHUD.show(refused == 1 ? "1 task not moved" : "\(refused) tasks not moved", symbol: "arrow.uturn.backward",
+                         subtitle: "Sensory OS can't move a task to another board from Cue yet. Move it on the website.")
     }
 
     func delete(_ task: TaskItem) {

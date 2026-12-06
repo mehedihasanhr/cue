@@ -1496,6 +1496,7 @@ struct IslandPrompt: Hashable {
     func detail(_ store: TaskStore) -> String {
         switch kind {
         case .delete(.task(let task)): task.title
+        case .delete(.tasks(let tasks)): tasks.map(\.title).joined(separator: ", ")
         case .delete(.project(let project)): store.deletionSummary(for: project)
         default: ""
         }
@@ -1504,6 +1505,7 @@ struct IslandPrompt: Hashable {
     var title: String {
         switch kind {
         case .delete(.task): return "Delete this task?"
+        case .delete(.tasks(let tasks)): return tasks.count == 1 ? "Delete this task?" : "Delete \(tasks.count) tasks?"
         case .delete(.project): return "Delete this project?"
         case .project(let parent):
             if parent == nil { return "New project" }
